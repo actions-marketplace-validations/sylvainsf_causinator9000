@@ -16,7 +16,7 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Validate version format
         run: |
@@ -25,27 +25,32 @@ jobs:
             exit 1
           fi
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Check tag does not exist
+        run: |
+          if git ls-remote --tags origin "refs/tags/v${{ inputs.version }}" | grep -q .; then
+            echo "::error::Tag v${{ inputs.version }} already exists. Choose a new version."
+            exit 1
+          fi
 
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Build and push container
-        uses: docker/build-push-action@v6
+      - name: Cache cargo
+        uses: actions/cache@v5
         with:
-          context: .
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ghcr.io/sylvainsf/causinator9000:${{ inputs.version }}
-            ghcr.io/sylvainsf/causinator9000:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-release-${{ hashFiles('**/Cargo.lock') }}
+
+      - name: Build engine binary
+        run: |
+          cargo build --release --package c9k-engine
+          strip target/release/c9k-engine
+          mkdir -p dist
+          cp target/release/c9k-engine dist/c9k-engine
+          cd dist && tar czf c9k-engine-linux-amd64.tar.gz c9k-engine
 
       - name: Create version tags
         run: |
@@ -55,18 +60,17 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          # Create semver tag
           git tag -a "v${VERSION}" -m "Release v${VERSION}"
           git push origin "v${VERSION}"
 
-          # Update major version tag
           git tag -fa "v${MAJOR}" -m "Update v${MAJOR} to v${VERSION}"
           git push origin "v${MAJOR}" --force
 
-      - name: Create GitHub Release
+      - name: Create GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "v${{ inputs.version }}" \
+            dist/c9k-engine-linux-amd64.tar.gz \
             --title "v${{ inputs.version }}" \
             --generate-notes

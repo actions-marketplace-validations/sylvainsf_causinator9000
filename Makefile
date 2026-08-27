@@ -1,4 +1,4 @@
-# Causinator 9000 — Makefile
+# Causinator 9000: Makefile
 #
 # Prerequisites:
 #   - Rust 1.75+ (rustup.rs)
@@ -17,7 +17,7 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-# Load .env if it exists (gitignored — local config)
+# Load .env if it exists (gitignored, local config)
 -include .env
 export
 
@@ -36,7 +36,17 @@ comma := ,
 
 # ── Build ────────────────────────────────────────────────────────────────
 
-.PHONY: build build-release test clean
+.PHONY: build build-release test clean install-hooks check
+
+install-hooks:  ## Install repo git hooks (.githooks/) into this clone
+	git config core.hooksPath .githooks
+	@echo "✓ git hooks installed (core.hooksPath = .githooks)"
+	@echo "  Pre-push will now run cargo fmt --check + clippy -Dwarnings."
+	@echo "  Bypass once with: git push --no-verify"
+
+check:  ## Run the same checks the pre-push hook runs
+	cargo fmt --all -- --check
+	RUSTFLAGS="-Dwarnings" cargo clippy --workspace --all-targets
 
 build:  ## Build debug binaries
 	cargo build
@@ -83,7 +93,7 @@ run-release:  ## Start the engine (release build, background)
 	@mkdir -p data
 	nohup ./target/release/c9k-engine > data/engine.log 2>&1 &
 	@sleep 2
-	@curl -sf $(ENGINE_URL)/api/health | python3 -c "import sys,json; h=json.load(sys.stdin); print(f'Engine started: {h[\"nodes\"]:,} nodes')" || echo "Engine failed to start — check data/engine.log"
+	@curl -sf $(ENGINE_URL)/api/health | python3 -c "import sys,json; h=json.load(sys.stdin); print(f'Engine started: {h[\"nodes\"]:,} nodes')" || echo "Engine failed to start, check data/engine.log"
 
 stop:  ## Stop the engine
 	pkill -f c9k-engine 2>/dev/null || true
@@ -117,7 +127,7 @@ ingest-gh:  ## Ingest GitHub Actions failures as causal graph (REPO= GH_HOURS=)
 		--hours $(GH_HOURS) \
 		--subscription $(AZURE_SUB)
 
-ingest-gh-dry:  ## Dry run — show what would be ingested without sending to engine
+ingest-gh-dry:  ## Dry run: show what would be ingested without sending to engine
 	python3 sources/gh_actions_source.py \
 		--repo $(REPO) \
 		--hours $(GH_HOURS) \
@@ -128,19 +138,19 @@ ingest-all: ingest-arg ingest-azure-health ingest-azure-policy ingest-gh  ## Ful
 ingest-azure-health:  ## Ingest Azure Resource Health signals + Resource Changes mutations
 	python3 sources/azure_health_source.py --hours $(AZURE_CHANGES_HOURS)
 
-ingest-azure-health-dry:  ## Dry run — show Azure health signals and resource changes
+ingest-azure-health-dry:  ## Dry run: show Azure health signals and resource changes
 	python3 sources/azure_health_source.py --hours $(AZURE_CHANGES_HOURS) --dry-run
 
 ingest-azure-policy:  ## Ingest Azure deny-policy violations as latent causal nodes
 	python3 sources/azure_policy_source.py
 
-ingest-azure-policy-dry:  ## Dry run — show deny policy violations
+ingest-azure-policy-dry:  ## Dry run: show deny policy violations
 	python3 sources/azure_policy_source.py --dry-run
 
 ingest-k8s:  ## Ingest Kubernetes cluster state (pods, events, signals)
 	python3 sources/k8s_source.py
 
-ingest-k8s-dry:  ## Dry run — show K8s cluster state
+ingest-k8s-dry:  ## Dry run: show K8s cluster state
 	python3 sources/k8s_source.py --dry-run
 
 clear:  ## Clear all mutations and signals (keeps graph)
@@ -225,10 +235,10 @@ config:  ## Show current configuration
 	@echo "GH Hours:     $(GH_HOURS)"
 	@echo "Azure Hours:  $(AZURE_CHANGES_HOURS)"
 	@echo "Webhook Port: $(GH_WEBHOOK_PORT)"
-	@echo ".env file:    $(if $(wildcard .env),✓ loaded,✗ not found — run 'make env-init')"
+	@echo ".env file:    $(if $(wildcard .env),✓ loaded,✗ not found, run 'make env-init')"
 
 env-init:  ## Create .env from .env.example (if not exists)
-	@if [ -f .env ]; then echo ".env already exists"; else cp .env.example .env && echo "Created .env — edit it with your values"; fi
+	@if [ -f .env ]; then echo ".env already exists"; else cp .env.example .env && echo "Created .env, edit it with your values"; fi
 
 # ── Help ─────────────────────────────────────────────────────────────────
 
@@ -266,7 +276,15 @@ docker-run:  ## Run the container locally (MCP server mode)
 VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null || echo "0.0.0")
 NEXT_VERSION ?= $(VERSION)
 
-.PHONY: release publish-action publish-container
+.PHONY: release publish-action publish-container build-release-binary
+
+build-release-binary:  ## Cross-compile the engine for Linux x86_64
+	@echo "Building c9k-engine for linux/amd64..."
+	cargo build --release --package c9k-engine --target x86_64-unknown-linux-gnu
+	@mkdir -p dist
+	cp target/x86_64-unknown-linux-gnu/release/c9k-engine dist/c9k-engine
+	cd dist && tar czf c9k-engine-linux-amd64.tar.gz c9k-engine
+	@echo "✓ Built dist/c9k-engine-linux-amd64.tar.gz"
 
 publish-container:  ## Build and push versioned container to GHCR (NEXT_VERSION=x.y.z)
 	@echo "Publishing container $(IMAGE_REPO):$(NEXT_VERSION)..."
@@ -278,7 +296,7 @@ publish-container:  ## Build and push versioned container to GHCR (NEXT_VERSION=
 		.
 	@echo "✓ Published $(IMAGE_REPO):$(NEXT_VERSION) and :latest"
 
-publish-action: publish-container  ## Tag a GitHub release for the Action Marketplace (NEXT_VERSION=x.y.z)
+publish-action:  ## Tag a GitHub release with binary asset (NEXT_VERSION=x.y.z)
 	@if [ "$(NEXT_VERSION)" = "0.0.0" ]; then echo "ERROR: Set NEXT_VERSION=x.y.z"; exit 1; fi
 	@echo "Tagging v$(NEXT_VERSION)..."
 	git tag -a "v$(NEXT_VERSION)" -m "Release v$(NEXT_VERSION)"
@@ -288,7 +306,11 @@ publish-action: publish-container  ## Tag a GitHub release for the Action Market
 	git tag -fa "v$(MAJOR)" -m "Update v$(MAJOR) to v$(NEXT_VERSION)"
 	git push origin "v$(MAJOR)" --force
 	@echo "✓ Tagged v$(NEXT_VERSION) and updated v$(MAJOR)"
-	@echo "  → Create a GitHub Release at https://github.com/sylvainsf/causinator9000/releases/new?tag=v$(NEXT_VERSION)"
-	@echo "  → Then publish to Marketplace from the release page"
+	@# Create GitHub release with binary asset
+	gh release create "v$(NEXT_VERSION)" dist/c9k-engine-linux-amd64.tar.gz \
+		--repo sylvainsf/causinator9000 \
+		--title "v$(NEXT_VERSION)" \
+		--generate-notes
+	@echo "✓ Created GitHub release v$(NEXT_VERSION) with binary asset"
 
-release: publish-action  ## Full release: container + action tags (NEXT_VERSION=x.y.z)
+release: build-release-binary publish-action  ## Full release: build binary + tag + GH release (NEXT_VERSION=x.y.z)
